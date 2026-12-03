@@ -20,6 +20,8 @@ fn embed_manifest_gnu() {
 
     let rc = r#"1 24 "app.manifest"
 
+1 ICON "icon.ico"
+
 1 VERSIONINFO
 FILEVERSION 1,0,0,0
 PRODUCTVERSION 1,0,0,0
