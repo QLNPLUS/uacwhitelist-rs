@@ -37,7 +37,8 @@ fn main() -> eframe::Result<()> {
             .with_decorations(false)
             .with_inner_size([600.0, 560.0])
             .with_min_inner_size([600.0, 560.0])
-            .with_title(APP_NAME),
+            .with_title(APP_NAME)
+            .with_icon(load_window_icon()),
         ..Default::default()
     };
 
@@ -50,6 +51,31 @@ fn main() -> eframe::Result<()> {
             Ok(Box::new(WhitelistApp::default()))
         }),
     )
+}
+
+/// 任务栏 / Alt-Tab 用的是窗口图标（WM_SETICON），不是 exe 里的 ICON 资源，
+/// 这里把 icon.ico 解码成 IconData 交给 winit。界面内部不绘制任何图标。
+fn load_window_icon() -> egui::IconData {
+    const ICON_BYTES: &[u8] = include_bytes!("../icon.ico");
+    match image::load_from_memory_with_format(ICON_BYTES, image::ImageFormat::Ico) {
+        Ok(image) => {
+            let rgba = image.to_rgba8();
+            let (width, height) = rgba.dimensions();
+            egui::IconData {
+                rgba: rgba.into_raw(),
+                width,
+                height,
+            }
+        }
+        Err(err) => {
+            eprintln!("窗口图标加载失败: {err}");
+            egui::IconData {
+                rgba: vec![0, 0, 0, 0],
+                width: 1,
+                height: 1,
+            }
+        }
+    }
 }
 
 /// 使用系统默认字体：拉丁/数字用 Segoe UI，中文回退到微软雅黑
