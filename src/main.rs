@@ -23,6 +23,11 @@ use windows_sys::Win32::UI::Controls::Dialogs::{
 
 const TOAST_SECONDS: f32 = 3.0;
 
+const BROWSE_WIDTH: f32 = 58.0;
+const ADD_WIDTH: f32 = 58.0;
+const THEME_WIDTH: f32 = 26.0;
+const ROW_HEIGHT: f32 = 24.0;
+
 fn main() -> eframe::Result<()> {
     task_service::init_com();
 
@@ -47,7 +52,8 @@ fn main() -> eframe::Result<()> {
 }
 
 /// 使用系统默认字体：拉丁/数字用 Segoe UI，中文回退到微软雅黑
-/// （msyh.ttc 的 face 0 即 Microsoft YaHei UI，也是 Win10/11 的默认中文 UI 字体）。
+/// （msyh.ttc 的 face 0 即 Microsoft YaHei UI，也是 Win10/11 的默认中文 UI 字体），
+/// 末尾再挂 Segoe UI Symbol 提供 ☀/☾ 这类符号字形。
 fn install_system_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
 
@@ -84,6 +90,18 @@ fn install_system_fonts(ctx: &egui::Context) {
             cjk_loaded = true;
             break;
         }
+    }
+
+    if let Ok(bytes) = std::fs::read("C:/Windows/Fonts/seguisym.ttf") {
+        fonts.font_data.insert(
+            "symbol".to_owned(),
+            Arc::new(egui::FontData::from_owned(bytes)),
+        );
+        fonts
+            .families
+            .entry(egui::FontFamily::Proportional)
+            .or_default()
+            .push("symbol".to_owned());
     }
 
     if !cjk_loaded {
@@ -325,72 +343,68 @@ impl eframe::App for WhitelistApp {
                 ui.spacing_mut().item_spacing = egui::vec2(6.0, 7.0);
 
                 let label_width = 76.0;
-                let row_height = 22.0;
 
                 ui.horizontal(|ui| {
-                    label_cell(ui, label_width, row_height, "程序位置");
-                    let width = (ui.available_width() - 90.0).max(120.0);
+                    label_cell(ui, label_width, ROW_HEIGHT, "程序位置");
+
+                    let buttons_width =
+                        BROWSE_WIDTH + ADD_WIDTH + THEME_WIDTH + 6.0 * 3.0;
+                    let width = (ui.available_width() - buttons_width).max(120.0);
                     ui.add_sized(
-                        [width, row_height],
+                        [width, ROW_HEIGHT],
                         egui::TextEdit::singleline(&mut self.program_path)
                             .hint_text("拖入文件，或点“浏览”选择"),
                     );
-                    if ui.button("浏览…").clicked() {
+
+                    if ui
+                        .add(egui::Button::new("浏览").min_size(egui::vec2(BROWSE_WIDTH, ROW_HEIGHT)))
+                        .clicked()
+                    {
                         if let Some(path) = open_file_dialog() {
                             self.apply_path(path);
                         }
                     }
+
+                    if ui
+                        .add(egui::Button::new("添加").min_size(egui::vec2(ADD_WIDTH, ROW_HEIGHT)))
+                        .clicked()
+                    {
+                        self.add_to_whitelist();
+                    }
+
+                    if theme_button(ui, self.dark, ROW_HEIGHT) {
+                        self.dark = !self.dark;
+                        ui.ctx().set_theme(if self.dark {
+                            egui::ThemePreference::Dark
+                        } else {
+                            egui::ThemePreference::Light
+                        });
+                    }
                 });
 
                 ui.horizontal(|ui| {
-                    label_cell(ui, label_width, row_height, "程序名称");
+                    label_cell(ui, label_width, ROW_HEIGHT, "程序名称");
                     ui.add_sized(
-                        [ui.available_width(), row_height],
+                        [ui.available_width(), ROW_HEIGHT],
                         egui::TextEdit::singleline(&mut self.program_name)
                             .hint_text("默认取文件名"),
                     );
                 });
 
                 ui.horizontal(|ui| {
-                    label_cell(ui, label_width, row_height, "启动参数");
+                    label_cell(ui, label_width, ROW_HEIGHT, "启动参数");
                     ui.add_sized(
-                        [ui.available_width(), row_height],
+                        [ui.available_width(), ROW_HEIGHT],
                         egui::TextEdit::singleline(&mut self.arguments).hint_text("可选"),
                     );
                 });
 
                 ui.horizontal(|ui| {
-                    label_cell(ui, label_width, row_height, "起始位置");
+                    label_cell(ui, label_width, ROW_HEIGHT, "起始位置");
                     ui.add_sized(
-                        [ui.available_width(), row_height],
+                        [ui.available_width(), ROW_HEIGHT],
                         egui::TextEdit::singleline(&mut self.workdir).hint_text("可选"),
                     );
-                });
-
-                ui.add_space(2.0);
-                ui.horizontal(|ui| {
-                    ui.add_space(label_width + 6.0);
-                    if ui
-                        .add(
-                            egui::Button::new("添加到 UAC 白名单")
-                                .min_size(egui::vec2(160.0, 26.0)),
-                        )
-                        .clicked()
-                    {
-                        self.add_to_whitelist();
-                    }
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let label = if self.dark { "浅色模式" } else { "深色模式" };
-                        if ui.button(label).clicked() {
-                            self.dark = !self.dark;
-                            ui.ctx().set_theme(if self.dark {
-                                egui::ThemePreference::Dark
-                            } else {
-                                egui::ThemePreference::Light
-                            });
-                        }
-                    });
                 });
 
                 ui.add_space(12.0);
@@ -537,6 +551,35 @@ fn label_cell(ui: &mut egui::Ui, width: f32, height: f32, text: &str) {
             ui.label(text);
         },
     );
+}
+
+/// 正方形自绘主题按钮：只显示一个图标（深色时显示 ☀，浅色时显示 ☾）。
+fn theme_button(ui: &mut egui::Ui, dark: bool, size: f32) -> bool {
+    let response = ui.allocate_response(egui::vec2(size, size), egui::Sense::click());
+    let visuals = ui.visuals();
+
+    let background = if response.hovered() {
+        visuals.widgets.hovered.weak_bg_fill
+    } else if response.is_pointer_button_down_on() {
+        visuals.widgets.active.weak_bg_fill
+    } else {
+        visuals.widgets.inactive.weak_bg_fill
+    };
+
+    ui.painter().rect_filled(
+        response.rect,
+        egui::CornerRadius::same(6),
+        background,
+    );
+    ui.painter().text(
+        response.rect.center(),
+        egui::Align2::CENTER_CENTER,
+        if dark { "☀" } else { "☾" },
+        egui::FontId::proportional(13.0),
+        visuals.strong_text_color(),
+    );
+
+    response.clicked()
 }
 
 fn desktop_dir() -> Option<std::path::PathBuf> {
