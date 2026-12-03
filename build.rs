@@ -18,7 +18,36 @@ fn embed_manifest_gnu() {
     let rc_path = out_dir.join("manifest.rc");
     let obj_path = out_dir.join("manifest.o");
 
-    fs::write(&rc_path, "1 24 \"app.manifest\"\n").expect("写入 manifest.rc 失败");
+    let rc = r#"1 24 "app.manifest"
+
+1 VERSIONINFO
+FILEVERSION 1,0,0,0
+PRODUCTVERSION 1,0,0,0
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "FileDescription", "NO_UAC\0"
+            VALUE "FileVersion", "1.0.0\0"
+            VALUE "InternalName", "NO_UAC\0"
+            VALUE "OriginalFilename", "NO_UAC.exe\0"
+            VALUE "ProductName", "NO_UAC\0"
+            VALUE "ProductVersion", "1.0.0\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
+"#;
+    fs::write(&rc_path, rc).expect("写入 manifest.rc 失败");
 
     let status = Command::new("windres")
         .arg("-I")
