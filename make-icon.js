@@ -3,7 +3,7 @@ const fs = require('fs');
 
 const size = 256;
 const radius = Math.round(size * 0.17);
-const bg = [32, 120, 212];
+const bg = [37, 37, 37];
 const fg = [255, 255, 255];
 
 function inRoundRect(x, y) {
