@@ -159,17 +159,16 @@ fn apply_theme(ctx: &egui::Context) {
         (egui::Theme::Dark, egui::Visuals::dark()),
         (egui::Theme::Light, egui::Visuals::light()),
     ] {
-        // 高亮（选中文字背景）和输入框聚焦边框统一用灰白系，避免 accent 蓝。
-        let (selection_fill, active_stroke, hovered_stroke) = match theme {
+        // 只改“选中文字的背景高亮”和文本光标；控件边框保持 egui 默认，
+        // 输入框聚焦边框由 styled_text_edit 自绘。
+        let (selection_fill, caret_color) = match theme {
             egui::Theme::Dark => (
                 egui::Color32::from_rgb(0x4a, 0x50, 0x56),
-                egui::Color32::from_rgb(0x9a, 0xa0, 0xa6),
-                egui::Color32::from_rgb(0x7a, 0x80, 0x86),
+                egui::Color32::from_rgb(0xb8, 0xbc, 0xc0),
             ),
             egui::Theme::Light => (
                 egui::Color32::from_rgb(0xc8, 0xcc, 0xd0),
-                egui::Color32::from_rgb(0x70, 0x76, 0x7c),
-                egui::Color32::from_rgb(0x90, 0x96, 0x9c),
+                egui::Color32::from_rgb(0x50, 0x54, 0x58),
             ),
         };
 
@@ -178,9 +177,7 @@ fn apply_theme(ctx: &egui::Context) {
             style.visuals.window_corner_radius = egui::CornerRadius::same(10);
             style.visuals.popup_shadow = egui::Shadow::NONE;
             style.visuals.selection.bg_fill = selection_fill;
-            style.visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0, active_stroke);
-            style.visuals.widgets.hovered.bg_stroke =
-                egui::Stroke::new(1.0, hovered_stroke);
+            style.visuals.text_cursor.stroke = egui::Stroke::new(1.5, caret_color);
             style.visuals.widgets.noninteractive.corner_radius = egui::CornerRadius::same(6);
             style.visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(6);
             style.visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(6);
@@ -205,6 +202,7 @@ struct WhitelistApp {
     tasks_error: Option<String>,
     toast: Option<Toast>,
     dark: bool,
+    filter: String,
     dropped: Arc<Mutex<Option<String>>>,
     drop_installed: bool,
 }
@@ -220,6 +218,7 @@ impl Default for WhitelistApp {
             tasks_error: None,
             toast: None,
             dark: true,
+            filter: String::new(),
             dropped: Arc::new(Mutex::new(None)),
             drop_installed: false,
         };
@@ -406,10 +405,11 @@ impl eframe::App for WhitelistApp {
 
                     let buttons_width = BROWSE_WIDTH + ADD_WIDTH + THEME_SIZE + 6.0 * 3.0;
                     let width = (ui.available_width() - buttons_width).max(120.0);
-                    ui.add_sized(
+                    styled_text_edit(
+                        ui,
                         [width, ROW_HEIGHT],
-                        egui::TextEdit::singleline(&mut self.program_path)
-                            .hint_text("拖入文件，或点“浏览”选择"),
+                        &mut self.program_path,
+                        "拖入文件，或点“浏览”选择",
                     );
 
                     if ui
@@ -445,41 +445,53 @@ impl eframe::App for WhitelistApp {
 
                 ui.horizontal(|ui| {
                     label_cell(ui, label_width, ROW_HEIGHT, "程序名称");
-                    ui.add_sized(
+                    styled_text_edit(
+                        ui,
                         [ui.available_width(), ROW_HEIGHT],
-                        egui::TextEdit::singleline(&mut self.program_name)
-                            .hint_text("默认取文件名"),
+                        &mut self.program_name,
+                        "默认取文件名",
                     );
                 });
 
                 ui.horizontal(|ui| {
                     label_cell(ui, label_width, ROW_HEIGHT, "启动参数");
-                    ui.add_sized(
+                    styled_text_edit(
+                        ui,
                         [ui.available_width(), ROW_HEIGHT],
-                        egui::TextEdit::singleline(&mut self.arguments).hint_text("可选"),
+                        &mut self.arguments,
+                        "可选",
                     );
                 });
 
                 ui.horizontal(|ui| {
                     label_cell(ui, label_width, ROW_HEIGHT, "起始位置");
-                    ui.add_sized(
+                    styled_text_edit(
+                        ui,
                         [ui.available_width(), ROW_HEIGHT],
-                        egui::TextEdit::singleline(&mut self.workdir).hint_text("可选"),
+                        &mut self.workdir,
+                        "可选",
                     );
                 });
 
                 ui.add_space(12.0);
 
                 ui.horizontal(|ui| {
-                    let width = (ui.available_width() - 60.0).max(80.0);
-                    label_cell(ui, width, 24.0, "已创建的白名单任务");
-                    if ui
-                        .add(egui::Button::new("刷新").min_size(egui::vec2(56.0, 24.0)))
-                        .on_hover_text("重新读取已创建的任务列表")
-                        .clicked()
-                    {
-                        self.refresh_tasks();
-                    }
+                    ui.label("已经创建的任务");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add(egui::Button::new("刷新").min_size(egui::vec2(56.0, 24.0)))
+                            .on_hover_text("重新读取已创建的任务列表")
+                            .clicked()
+                        {
+                            self.refresh_tasks();
+                        }
+                        styled_text_edit(
+                            ui,
+                            [170.0, 24.0],
+                            &mut self.filter,
+                            "按任务名或路径筛选",
+                        );
+                    });
                 });
 
                 if let Some(err) = &self.tasks_error {
@@ -509,7 +521,12 @@ impl eframe::App for WhitelistApp {
                                     });
                                 }
 
-                                for task in &self.tasks {
+                                let filter = self.filter.trim().to_lowercase();
+                                for task in self.tasks.iter().filter(|task| {
+                                    filter.is_empty()
+                                        || task.name.to_lowercase().contains(&filter)
+                                        || task.path.to_lowercase().contains(&filter)
+                                }) {
                                     egui::Frame::group(ui.style())
                                         .inner_margin(egui::Margin::same(8))
                                         .show(ui, |ui| {
@@ -724,6 +741,45 @@ unsafe fn first_dropped_path(hdrop: HDROP) -> Option<String> {
     }
     let end = (length as usize).min(buffer.len());
     Some(String::from_utf16_lossy(&buffer[..end]))
+}
+
+/// 输入框统一走这里：不画 egui 自带的 accent 蓝聚焦边框，
+/// 获得焦点时由我们自己画一圈灰白边框（失去焦点时不画，保持默认外观）。
+fn styled_text_edit(
+    ui: &mut egui::Ui,
+    size: [f32; 2],
+    text: &mut String,
+    hint: &str,
+) -> egui::Response {
+    let visuals = ui.visuals().clone();
+    let response = ui.add_sized(
+        size,
+        egui::TextEdit::singleline(text)
+            .hint_text(hint)
+            .frame(
+                egui::Frame::new()
+                    .fill(visuals.extreme_bg_color)
+                    .stroke(egui::Stroke::NONE)
+                    .corner_radius(egui::CornerRadius::same(6))
+                    .inner_margin(egui::Margin::symmetric(6, 3)),
+            ),
+    );
+
+    if response.has_focus() {
+        let color = if visuals.dark_mode {
+            egui::Color32::from_rgb(0xc8, 0xcc, 0xd0)
+        } else {
+            egui::Color32::from_rgb(0x50, 0x54, 0x58)
+        };
+        ui.painter().rect_stroke(
+            response.rect,
+            egui::CornerRadius::same(6),
+            egui::Stroke::new(1.5, color),
+            egui::StrokeKind::Inside,
+        );
+    }
+
+    response
 }
 
 /// 固定宽度、左对齐、垂直居中的标签单元格，保证表单左边缘统一。
