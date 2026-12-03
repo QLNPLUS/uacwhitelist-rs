@@ -161,14 +161,16 @@ fn apply_theme(ctx: &egui::Context) {
     ] {
         // 只改“选中文字的背景高亮”和文本光标；控件边框保持 egui 默认，
         // 输入框聚焦边框由 styled_text_edit 自绘。
-        let (selection_fill, caret_color) = match theme {
+        let (selection_fill, caret_color, selection_text) = match theme {
             egui::Theme::Dark => (
                 egui::Color32::from_rgb(0x4a, 0x50, 0x56),
                 egui::Color32::from_rgb(0xb8, 0xbc, 0xc0),
+                egui::Color32::from_rgb(0xf0, 0xf0, 0xf0),
             ),
             egui::Theme::Light => (
                 egui::Color32::from_rgb(0xc8, 0xcc, 0xd0),
                 egui::Color32::from_rgb(0x50, 0x54, 0x58),
+                egui::Color32::from_rgb(0x1b, 0x1b, 0x1b),
             ),
         };
 
@@ -177,6 +179,7 @@ fn apply_theme(ctx: &egui::Context) {
             style.visuals.window_corner_radius = egui::CornerRadius::same(10);
             style.visuals.popup_shadow = egui::Shadow::NONE;
             style.visuals.selection.bg_fill = selection_fill;
+            style.visuals.selection.stroke = egui::Stroke::new(1.0, selection_text);
             style.visuals.text_cursor.stroke = egui::Stroke::new(1.5, caret_color);
             style.visuals.widgets.noninteractive.corner_radius = egui::CornerRadius::same(6);
             style.visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(6);
