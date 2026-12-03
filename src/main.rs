@@ -26,7 +26,7 @@ const TOAST_SECONDS: f32 = 3.0;
 
 const BROWSE_WIDTH: f32 = 58.0;
 const ADD_WIDTH: f32 = 58.0;
-const THEME_SIZE: f32 = 30.0;
+const THEME_SIZE: f32 = 26.0;
 const ROW_HEIGHT: f32 = 26.0;
 
 fn main() -> eframe::Result<()> {
@@ -361,6 +361,7 @@ impl eframe::App for WhitelistApp {
                             egui::Button::new("浏览")
                                 .min_size(egui::vec2(BROWSE_WIDTH, ROW_HEIGHT)),
                         )
+                        .on_hover_text("选择要加入白名单的程序文件")
                         .clicked()
                     {
                         if let Some(path) = open_file_dialog() {
@@ -370,6 +371,7 @@ impl eframe::App for WhitelistApp {
 
                     if ui
                         .add(egui::Button::new("添加").min_size(egui::vec2(ADD_WIDTH, ROW_HEIGHT)))
+                        .on_hover_text("创建计划任务并生成桌面快捷方式")
                         .clicked()
                     {
                         self.add_to_whitelist();
@@ -417,6 +419,7 @@ impl eframe::App for WhitelistApp {
                     label_cell(ui, width, 24.0, "已创建的白名单任务");
                     if ui
                         .add(egui::Button::new("刷新").min_size(egui::vec2(56.0, 24.0)))
+                        .on_hover_text("重新读取已创建的任务列表")
                         .clicked()
                     {
                         self.refresh_tasks();
@@ -465,7 +468,11 @@ impl eframe::App for WhitelistApp {
                                                         egui::Align::Center,
                                                     ),
                                                     |ui| {
-                                                        if ui.button("删除").clicked() {
+                                                        if ui
+                                                            .button("删除")
+                                                            .on_hover_text("删除该计划任务")
+                                                            .clicked()
+                                                        {
                                                             to_delete =
                                                                 Some(task.name.clone());
                                                         }
@@ -583,7 +590,7 @@ fn theme_button(ui: &mut egui::Ui, size: f32) -> bool {
         visuals.strong_text_color(),
     );
 
-    response.clicked()
+    response.on_hover_text("切换深色 / 浅色模式").clicked()
 }
 
 fn desktop_dir() -> Option<std::path::PathBuf> {
