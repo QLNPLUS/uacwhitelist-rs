@@ -10,16 +10,29 @@ mod shortcut;
 mod task_service;
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
 
-use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::System::Ole::RevokeDragDrop;
+use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST,
     OPENFILENAMEW,
 };
+use windows_sys::Win32::UI::Shell::{
+    DefSubclassProc, DragAcceptFiles, DragFinish, DragQueryFileW, SetWindowSubclass, HDROP,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    ChangeWindowMessageFilterEx, EnumWindows, FindWindowW, GetWindowThreadProcessId,
+    IsWindowVisible, CHANGEFILTERSTRUCT, MSGFLT_ALLOW,
+};
+
+const WM_DROPFILES: u32 = 0x0233;
+const WM_COPYGLOBALDATA: u32 = 0x0049;
+const WM_COPYDATA: u32 = 0x004A;
 
 const APP_NAME: &str = "NO_UAC";
 const TOAST_SECONDS: f32 = 3.0;
@@ -192,6 +205,8 @@ struct WhitelistApp {
     tasks_error: Option<String>,
     toast: Option<Toast>,
     dark: bool,
+    dropped: Arc<Mutex<Option<String>>>,
+    drop_installed: bool,
 }
 
 impl Default for WhitelistApp {
@@ -205,6 +220,8 @@ impl Default for WhitelistApp {
             tasks_error: None,
             toast: None,
             dark: true,
+            dropped: Arc::new(Mutex::new(None)),
+            drop_installed: false,
         };
         app.refresh_tasks();
         app
@@ -297,15 +314,10 @@ impl eframe::App for WhitelistApp {
         ui.painter()
             .rect_filled(full_rect, egui::CornerRadius::same(0), visuals.panel_fill);
 
-        // 拖放：egui 的 raw input 由 winit 的 OLE 拖放喂数据。
-        let dropped: Vec<String> = ui.ctx().input(|i| {
-            i.raw
-                .dropped_files
-                .iter()
-                .map(|f| f.path().to_string_lossy().into_owned())
-                .collect()
-        });
-        if let Some(path) = dropped.into_iter().next() {
+        // 提权进程里 winit 的 OLE 拖放会被 UIPI 挡掉，这里改用 WM_DROPFILES。
+        install_drop_target(self, ui.ctx());
+        let dropped_path = self.dropped.lock().ok().and_then(|mut slot| slot.take());
+        if let Some(path) = dropped_path {
             self.apply_path(path);
         }
 
@@ -598,6 +610,120 @@ impl eframe::App for WhitelistApp {
                 .request_repaint_after(Duration::from_millis(200));
         }
     }
+}
+
+struct DropShared {
+    path: Arc<Mutex<Option<String>>>,
+    ctx: egui::Context,
+}
+
+/// 提权进程里 winit 的 OLE IDropTarget 收不到资源管理器的拖放（UIPI 会拦截），
+/// 注销它并改回 DragAcceptFiles + WM_DROPFILES 这条路径（提权下唯一可行的路径）。
+fn install_drop_target(app: &mut WhitelistApp, ctx: &egui::Context) {
+    if app.drop_installed {
+        return;
+    }
+    let Some(hwnd) = main_window_hwnd() else {
+        return;
+    };
+    app.drop_installed = true;
+
+    unsafe {
+        let _ = RevokeDragDrop(hwnd);
+        DragAcceptFiles(hwnd, 1);
+
+        let mut filter = CHANGEFILTERSTRUCT {
+            cbSize: std::mem::size_of::<CHANGEFILTERSTRUCT>() as u32,
+            ExtStatus: 0,
+        };
+        for message in [WM_DROPFILES, WM_COPYGLOBALDATA, WM_COPYDATA] {
+            if ChangeWindowMessageFilterEx(hwnd, message, MSGFLT_ALLOW, &mut filter) == 0 {
+                eprintln!("提示: ChangeWindowMessageFilterEx({message:#x}) 失败（非提权下属正常）");
+            }
+        }
+
+        let shared = Box::into_raw(Box::new(DropShared {
+            path: app.dropped.clone(),
+            ctx: ctx.clone(),
+        })) as usize;
+        if SetWindowSubclass(hwnd, Some(subclass_proc), 1, shared) == 0 {
+            eprintln!("拖放注册失败: SetWindowSubclass");
+        }
+    }
+
+    ctx.request_repaint();
+}
+
+fn main_window_hwnd() -> Option<HWND> {
+    let title: Vec<u16> = format!("{APP_NAME}\0").encode_utf16().collect();
+    let hwnd = unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) };
+    if !hwnd.is_null() {
+        return Some(hwnd);
+    }
+
+    struct Search {
+        found: HWND,
+    }
+
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> i32 {
+        let search = &mut *(lparam as *mut Search);
+        if IsWindowVisible(hwnd) == 0 {
+            return 1;
+        }
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid != GetCurrentProcessId() {
+            return 1;
+        }
+        search.found = hwnd;
+        0
+    }
+
+    let mut search = Search {
+        found: std::ptr::null_mut(),
+    };
+    unsafe {
+        EnumWindows(Some(enum_proc), &mut search as *mut Search as LPARAM);
+    }
+
+    if search.found.is_null() {
+        None
+    } else {
+        Some(search.found)
+    }
+}
+
+unsafe extern "system" fn subclass_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    refdata: usize,
+) -> LRESULT {
+    if msg == WM_DROPFILES {
+        let hdrop = wparam as HDROP;
+        let shared = &*(refdata as *const DropShared);
+        if let Some(path) = first_dropped_path(hdrop) {
+            if let Ok(mut slot) = shared.path.lock() {
+                *slot = Some(path);
+            }
+            shared.ctx.request_repaint();
+        }
+        DragFinish(hdrop);
+        return 0;
+    }
+    DefSubclassProc(hwnd, msg, wparam, lparam)
+}
+
+unsafe fn first_dropped_path(hdrop: HDROP) -> Option<String> {
+    let mut buffer = vec![0u16; 1024];
+    let length = DragQueryFileW(hdrop, 0, buffer.as_mut_ptr(), buffer.len() as u32);
+    if length == 0 {
+        return None;
+    }
+    let end = (length as usize).min(buffer.len());
+    Some(String::from_utf16_lossy(&buffer[..end]))
 }
 
 /// 固定宽度、左对齐、垂直居中的标签单元格，保证表单左边缘统一。
