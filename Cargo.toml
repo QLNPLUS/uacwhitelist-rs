@@ -6,7 +6,7 @@ description = "通过计划任务把程序加入 UAC 白名单（XIU2/UACWhiteli
 license = "GPL-3.0-only"
 
 [[bin]]
-name = "UacWhitelist"
+name = "NO_UAC"
 path = "src/main.rs"
 
 [dependencies]

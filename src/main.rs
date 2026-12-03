@@ -1,8 +1,8 @@
-//! UAC 白名单小工具（Rust 移植，起源：XIU2/UACWhitelistTool，GPL-3.0）
+//! NO_UAC —— 通过计划任务把程序加入 UAC 白名单
 //!
-//! 原理与原项目一致：把目标程序注册为 `RunLevel=HighestAvailable` 的计划任务，
-//! 再生成一个指向 `schtasks /run` 的桌面快捷方式，从而在保留 UAC 的前提下
-//! 免掉每次启动的提权提示。
+//! 起源：XIU2/UACWhitelistTool（GPL-3.0）。原理与原项目一致：把目标程序注册为
+//! `RunLevel=HighestAvailable` 的计划任务，再生成一个指向 `schtasks /run` 的桌面
+//! 快捷方式，从而在保留 UAC 的前提下免掉每次启动的提权提示。
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -21,12 +21,13 @@ use windows_sys::Win32::UI::Controls::Dialogs::{
     OPENFILENAMEW,
 };
 
+const APP_NAME: &str = "NO_UAC";
 const TOAST_SECONDS: f32 = 3.0;
 
 const BROWSE_WIDTH: f32 = 58.0;
 const ADD_WIDTH: f32 = 58.0;
-const THEME_WIDTH: f32 = 26.0;
-const ROW_HEIGHT: f32 = 24.0;
+const THEME_SIZE: f32 = 30.0;
+const ROW_HEIGHT: f32 = 26.0;
 
 fn main() -> eframe::Result<()> {
     task_service::init_com();
@@ -36,12 +37,12 @@ fn main() -> eframe::Result<()> {
             .with_decorations(false)
             .with_inner_size([600.0, 560.0])
             .with_min_inner_size([600.0, 560.0])
-            .with_title("UAC 白名单小工具"),
+            .with_title(APP_NAME),
         ..Default::default()
     };
 
     eframe::run_native(
-        "UAC 白名单小工具",
+        APP_NAME,
         options,
         Box::new(|cc| {
             install_system_fonts(&cc.egui_ctx);
@@ -53,7 +54,7 @@ fn main() -> eframe::Result<()> {
 
 /// 使用系统默认字体：拉丁/数字用 Segoe UI，中文回退到微软雅黑
 /// （msyh.ttc 的 face 0 即 Microsoft YaHei UI，也是 Win10/11 的默认中文 UI 字体），
-/// 末尾再挂 Segoe UI Symbol 提供 ☀/☾ 这类符号字形。
+/// 末尾再挂 Segoe UI Symbol 提供 ☀ 这类符号字形。
 fn install_system_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
 
@@ -301,7 +302,7 @@ impl eframe::App for WhitelistApp {
         ui.painter().text(
             bar_rect.left_center() + egui::vec2(12.0, 0.0),
             egui::Align2::LEFT_CENTER,
-            "UAC 白名单小工具",
+            APP_NAME,
             egui::FontId::proportional(13.0),
             title_color,
         );
@@ -347,8 +348,7 @@ impl eframe::App for WhitelistApp {
                 ui.horizontal(|ui| {
                     label_cell(ui, label_width, ROW_HEIGHT, "程序位置");
 
-                    let buttons_width =
-                        BROWSE_WIDTH + ADD_WIDTH + THEME_WIDTH + 6.0 * 3.0;
+                    let buttons_width = BROWSE_WIDTH + ADD_WIDTH + THEME_SIZE + 6.0 * 3.0;
                     let width = (ui.available_width() - buttons_width).max(120.0);
                     ui.add_sized(
                         [width, ROW_HEIGHT],
@@ -357,7 +357,10 @@ impl eframe::App for WhitelistApp {
                     );
 
                     if ui
-                        .add(egui::Button::new("浏览").min_size(egui::vec2(BROWSE_WIDTH, ROW_HEIGHT)))
+                        .add(
+                            egui::Button::new("浏览")
+                                .min_size(egui::vec2(BROWSE_WIDTH, ROW_HEIGHT)),
+                        )
                         .clicked()
                     {
                         if let Some(path) = open_file_dialog() {
@@ -372,7 +375,7 @@ impl eframe::App for WhitelistApp {
                         self.add_to_whitelist();
                     }
 
-                    if theme_button(ui, self.dark, ROW_HEIGHT) {
+                    if theme_button(ui, THEME_SIZE) {
                         self.dark = !self.dark;
                         ui.ctx().set_theme(if self.dark {
                             egui::ThemePreference::Dark
@@ -410,8 +413,12 @@ impl eframe::App for WhitelistApp {
                 ui.add_space(12.0);
 
                 ui.horizontal(|ui| {
-                    ui.label("已创建的白名单任务");
-                    if ui.button("刷新").clicked() {
+                    let width = (ui.available_width() - 60.0).max(80.0);
+                    label_cell(ui, width, 24.0, "已创建的白名单任务");
+                    if ui
+                        .add(egui::Button::new("刷新").min_size(egui::vec2(56.0, 24.0)))
+                        .clicked()
+                    {
                         self.refresh_tasks();
                     }
                 });
@@ -439,7 +446,7 @@ impl eframe::App for WhitelistApp {
                                 if self.tasks.is_empty() {
                                     ui.add_space(((list_height - 80.0).max(0.0)) / 2.0);
                                     ui.vertical_centered(|ui| {
-                                        ui.weak("还没有由本工具创建的 noUAC. 任务");
+                                        ui.weak("暂无由本工具创建的任务");
                                     });
                                 }
 
@@ -553,29 +560,26 @@ fn label_cell(ui: &mut egui::Ui, width: f32, height: f32, text: &str) {
     );
 }
 
-/// 正方形自绘主题按钮：只显示一个图标（深色时显示 ☀，浅色时显示 ☾）。
-fn theme_button(ui: &mut egui::Ui, dark: bool, size: f32) -> bool {
+/// 正方形自绘主题按钮：始终显示 ☀，点击在深/浅色之间切换。
+fn theme_button(ui: &mut egui::Ui, size: f32) -> bool {
     let response = ui.allocate_response(egui::vec2(size, size), egui::Sense::click());
     let visuals = ui.visuals();
 
-    let background = if response.hovered() {
-        visuals.widgets.hovered.weak_bg_fill
-    } else if response.is_pointer_button_down_on() {
+    let background = if response.is_pointer_button_down_on() {
         visuals.widgets.active.weak_bg_fill
+    } else if response.hovered() {
+        visuals.widgets.hovered.weak_bg_fill
     } else {
         visuals.widgets.inactive.weak_bg_fill
     };
 
-    ui.painter().rect_filled(
-        response.rect,
-        egui::CornerRadius::same(6),
-        background,
-    );
+    ui.painter()
+        .rect_filled(response.rect, egui::CornerRadius::same(6), background);
     ui.painter().text(
         response.rect.center(),
         egui::Align2::CENTER_CENTER,
-        if dark { "☀" } else { "☾" },
-        egui::FontId::proportional(13.0),
+        "☀",
+        egui::FontId::proportional(15.0),
         visuals.strong_text_color(),
     );
 
