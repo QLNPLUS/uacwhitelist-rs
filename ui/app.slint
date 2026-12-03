@@ -1,0 +1,82 @@
+import {
+    VerticalBox,
+    HorizontalBox,
+    LineEdit,
+    Button,
+} from "std-widgets.slint";
+
+export component App inherits Window {
+    title: "UAC 白名单小工具";
+    width: 560px;
+    height: 460px;
+    background: #ffffff;
+
+    in-out property <string> program-path: "";
+    in-out property <string> program-name: "";
+    in-out property <string> arguments: "";
+    in-out property <string> workdir: "";
+    in-out property <bool> status-visible: false;
+    in-out property <string> status-text: "";
+
+    callback browse();
+    callback add();
+
+    VerticalBox {
+        padding: 18px;
+        spacing: 9px;
+
+        Text { text: "程序位置（.exe / .bat / .lnk）"; color: #3a3a3a; font-size: 12px; }
+        HorizontalBox {
+            spacing: 8px;
+            LineEdit {
+                horizontal-stretch: 1;
+                text: root.program-path;
+                placeholder-text: "拖入文件，或点“浏览”选择";
+                edited(text) => { root.program-path = text; }
+            }
+            Button {
+                text: "浏览…";
+                clicked => { root.browse(); }
+            }
+        }
+
+        Text { text: "程序名称（任务名，需唯一）"; color: #3a3a3a; font-size: 12px; }
+        LineEdit {
+            text: root.program-name;
+            placeholder-text: "默认取文件名";
+            edited(text) => { root.program-name = text; }
+        }
+
+        Text { text: "启动参数（可选）"; color: #3a3a3a; font-size: 12px; }
+        LineEdit {
+            text: root.arguments;
+            edited(text) => { root.arguments = text; }
+        }
+
+        Text { text: "起始位置（可选）"; color: #3a3a3a; font-size: 12px; }
+        LineEdit {
+            text: root.workdir;
+            edited(text) => { root.workdir = text; }
+        }
+
+        Text {
+            visible: root.status-visible;
+            text: root.status-text;
+            color: #b3261e;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+
+        Rectangle { vertical-stretch: 1; }
+
+        HorizontalBox {
+            spacing: 8px;
+            Button {
+                text: "添加到 UAC 白名单";
+                primary: true;
+                clicked => { root.add(); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+    }
+}

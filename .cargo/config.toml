@@ -1,0 +1,4 @@
+[target.x86_64-pc-windows-gnu]
+linker = "gcc"
+# 静态链接 CRT，分发时不必附带 libgcc_s_seh-1.dll / libwinpthread-1.dll
+rustflags = ["-C", "target-feature=+crt-static"]

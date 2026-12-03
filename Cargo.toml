@@ -1,0 +1,39 @@
+[package]
+name = "uac-whitelist"
+version = "0.1.0"
+edition = "2021"
+description = "通过计划任务把程序加入 UAC 白名单（XIU2/UACWhitelistTool 的 Rust 移植）"
+license = "GPL-3.0-only"
+
+[[bin]]
+name = "UacWhitelist"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = [
+    "glow",
+    "default_fonts",
+] }
+egui = "0.38"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_TaskScheduler",
+    "Win32_System_Ole",
+    "Win32_System_Variant",
+    "Win32_UI_Shell",
+] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Shell",
+    "Win32_System_Ole",
+    "Win32_System_Threading",
+] }
+
+[profile.release]
+lto = true
+opt-level = "z"
+strip = true
+codegen-units = 1

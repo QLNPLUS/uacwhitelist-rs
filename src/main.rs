@@ -1,0 +1,572 @@
+//! UAC 白名单小工具（Rust 移植，起源：XIU2/UACWhitelistTool，GPL-3.0）
+//!
+//! 原理与原项目一致：把目标程序注册为 `RunLevel=HighestAvailable` 的计划任务，
+//! 再生成一个指向 `schtasks /run` 的桌面快捷方式，从而在保留 UAC 的前提下
+//! 免掉每次启动的提权提示。
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod shortcut;
+mod task_service;
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use eframe::egui;
+
+use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::UI::Controls::Dialogs::{
+    GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST,
+    OPENFILENAMEW,
+};
+
+const TOAST_SECONDS: f32 = 3.0;
+
+fn main() -> eframe::Result<()> {
+    task_service::init_com();
+
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_decorations(false)
+            .with_inner_size([600.0, 560.0])
+            .with_min_inner_size([600.0, 560.0])
+            .with_title("UAC 白名单小工具"),
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "UAC 白名单小工具",
+        options,
+        Box::new(|cc| {
+            install_system_fonts(&cc.egui_ctx);
+            apply_theme(&cc.egui_ctx);
+            Ok(Box::new(WhitelistApp::default()))
+        }),
+    )
+}
+
+/// 使用系统默认字体：拉丁/数字用 Segoe UI，中文回退到微软雅黑
+/// （msyh.ttc 的 face 0 即 Microsoft YaHei UI，也是 Win10/11 的默认中文 UI 字体）。
+fn install_system_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+
+    if let Ok(bytes) = std::fs::read("C:/Windows/Fonts/segoeui.ttf") {
+        fonts.font_data.insert(
+            "segoe".to_owned(),
+            Arc::new(egui::FontData::from_owned(bytes)),
+        );
+        fonts
+            .families
+            .entry(egui::FontFamily::Proportional)
+            .or_default()
+            .insert(0, "segoe".to_owned());
+    }
+
+    let cjk_candidates = ["C:/Windows/Fonts/msyh.ttc", "C:/Windows/Fonts/simhei.ttf"];
+    let mut cjk_loaded = false;
+    for path in cjk_candidates {
+        if let Ok(bytes) = std::fs::read(path) {
+            fonts.font_data.insert(
+                "cjk".to_owned(),
+                Arc::new(egui::FontData::from_owned(bytes)),
+            );
+            fonts
+                .families
+                .entry(egui::FontFamily::Proportional)
+                .or_default()
+                .push("cjk".to_owned());
+            fonts
+                .families
+                .entry(egui::FontFamily::Monospace)
+                .or_default()
+                .push("cjk".to_owned());
+            cjk_loaded = true;
+            break;
+        }
+    }
+
+    if !cjk_loaded {
+        eprintln!("未找到可用的中文字体，界面中文可能显示为方块");
+    }
+
+    ctx.set_fonts(fonts);
+}
+
+/// 同时配置深色与浅色两套主题，切换按钮只改 ThemePreference。
+fn apply_theme(ctx: &egui::Context) {
+    ctx.set_theme(egui::ThemePreference::Dark);
+
+    for (theme, visuals) in [
+        (egui::Theme::Dark, egui::Visuals::dark()),
+        (egui::Theme::Light, egui::Visuals::light()),
+    ] {
+        ctx.style_mut_of(theme, |style| {
+            style.visuals = visuals;
+            style.visuals.window_corner_radius = egui::CornerRadius::same(10);
+            style.visuals.selection.bg_fill = egui::Color32::from_rgb(0x00, 0x78, 0xD4);
+            style.visuals.widgets.noninteractive.corner_radius = egui::CornerRadius::same(6);
+            style.visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(6);
+            style.visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(6);
+            style.visuals.widgets.active.corner_radius = egui::CornerRadius::same(6);
+            style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+            style.spacing.button_padding = egui::vec2(10.0, 5.0);
+        });
+    }
+}
+
+struct Toast {
+    text: String,
+    created: Instant,
+}
+
+struct WhitelistApp {
+    program_path: String,
+    program_name: String,
+    arguments: String,
+    workdir: String,
+    tasks: Vec<task_service::TaskInfo>,
+    tasks_error: Option<String>,
+    toast: Option<Toast>,
+    dark: bool,
+}
+
+impl Default for WhitelistApp {
+    fn default() -> Self {
+        let mut app = Self {
+            program_path: String::new(),
+            program_name: String::new(),
+            arguments: String::new(),
+            workdir: String::new(),
+            tasks: Vec::new(),
+            tasks_error: None,
+            toast: None,
+            dark: true,
+        };
+        app.refresh_tasks();
+        app
+    }
+}
+
+impl WhitelistApp {
+    fn apply_path(&mut self, path: String) {
+        if let Some(name) = Path::new(&path).file_stem().and_then(|s| s.to_str()) {
+            self.program_name = name.to_owned();
+        }
+        self.program_path = path;
+    }
+
+    fn refresh_tasks(&mut self) {
+        match task_service::list_tasks() {
+            Ok(tasks) => {
+                self.tasks = tasks;
+                self.tasks_error = None;
+            }
+            Err(err) => {
+                self.tasks = Vec::new();
+                self.tasks_error = Some(err);
+            }
+        }
+    }
+
+    fn toast(&mut self, text: impl Into<String>) {
+        self.toast = Some(Toast {
+            text: text.into(),
+            created: Instant::now(),
+        });
+    }
+
+    fn add_to_whitelist(&mut self) {
+        let path = self.program_path.trim().to_owned();
+        if path.is_empty() || !Path::new(&path).exists() {
+            self.toast("请先选择一个存在的程序文件");
+            return;
+        }
+
+        let mut name = self.program_name.trim().to_owned();
+        if name.is_empty() {
+            name = Path::new(&path)
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or("app")
+                .to_owned();
+        }
+        if !name.starts_with(task_service::PREFIX) {
+            name = format!("{}{}", task_service::PREFIX, name);
+        }
+
+        match task_service::create_task(&name, &path, &self.arguments, &self.workdir) {
+            Ok(()) => {
+                let system_root =
+                    std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_owned());
+                let target = format!("{system_root}\\System32\\schtasks.exe");
+                let args = format!("/run /tn \"{name}\"");
+
+                match desktop_dir() {
+                    Some(desktop) => {
+                        let lnk = desktop.join(format!("{name}.lnk"));
+                        match shortcut::create_shortcut(
+                            lnk.to_string_lossy().as_ref(),
+                            &target,
+                            &args,
+                            &path,
+                        ) {
+                            Ok(()) => self.toast(format!("已添加 {name}")),
+                            Err(err) => self.toast(err),
+                        }
+                    }
+                    None => self.toast("找不到桌面目录"),
+                }
+
+                self.refresh_tasks();
+            }
+            Err(err) => self.toast(err),
+        }
+    }
+}
+
+impl eframe::App for WhitelistApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let visuals = ui.visuals();
+
+        // 整窗背景先铺满，避免标题栏和面板之间露出 eframe 的近黑色 clear color
+        let full_rect = ui.max_rect();
+        ui.painter()
+            .rect_filled(full_rect, egui::CornerRadius::same(0), visuals.panel_fill);
+
+        // 拖放：egui 的 raw input 由 winit 的 OLE 拖放喂数据。
+        let dropped: Vec<String> = ui.ctx().input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_string_lossy().into_owned())
+                .collect()
+        });
+        if let Some(path) = dropped.into_iter().next() {
+            self.apply_path(path);
+        }
+
+        // 自绘标题栏（窗口已关闭系统装饰），颜色跟随当前主题
+        let bar_color = if self.dark {
+            egui::Color32::from_rgb(0x25, 0x25, 0x25)
+        } else {
+            egui::Color32::from_rgb(0xf3, 0xf3, 0xf3)
+        };
+        let title_color = if self.dark {
+            egui::Color32::from_rgb(0xe6, 0xe6, 0xe6)
+        } else {
+            egui::Color32::from_rgb(0x1b, 0x1b, 0x1b)
+        };
+
+        let bar_rect = egui::Rect::from_min_size(
+            ui.cursor().min,
+            egui::vec2(ui.available_width(), 36.0),
+        );
+        ui.allocate_rect(bar_rect, egui::Sense::hover());
+        ui.painter()
+            .rect_filled(bar_rect, egui::CornerRadius::same(0), bar_color);
+
+        let drag_rect = egui::Rect::from_min_max(
+            bar_rect.min,
+            egui::pos2(bar_rect.right() - 88.0, bar_rect.bottom()),
+        );
+        let drag = ui.interact(
+            drag_rect,
+            ui.scope_id().with("title-bar-drag"),
+            egui::Sense::drag(),
+        );
+        if drag.dragged() {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
+
+        ui.painter().text(
+            bar_rect.left_center() + egui::vec2(12.0, 0.0),
+            egui::Align2::LEFT_CENTER,
+            "UAC 白名单小工具",
+            egui::FontId::proportional(13.0),
+            title_color,
+        );
+
+        let btn_size = egui::vec2(44.0, bar_rect.height());
+        let close_rect = egui::Rect::from_min_size(
+            egui::pos2(bar_rect.right() - btn_size.x, bar_rect.top()),
+            btn_size,
+        );
+        let min_rect = close_rect.translate(egui::vec2(-btn_size.x, 0.0));
+
+        if ui
+            .put(
+                min_rect,
+                egui::Button::new("—").frame(false).min_size(btn_size),
+            )
+            .clicked()
+        {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        }
+        if ui
+            .put(
+                close_rect,
+                egui::Button::new("×").frame(false).min_size(btn_size),
+            )
+            .clicked()
+        {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::central_panel(ui.style())
+                    .inner_margin(egui::Margin::symmetric(18, 14)),
+            )
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(6.0, 7.0);
+
+                let label_width = 76.0;
+                let row_height = 22.0;
+
+                ui.horizontal(|ui| {
+                    label_cell(ui, label_width, row_height, "程序位置");
+                    let width = (ui.available_width() - 90.0).max(120.0);
+                    ui.add_sized(
+                        [width, row_height],
+                        egui::TextEdit::singleline(&mut self.program_path)
+                            .hint_text("拖入文件，或点“浏览”选择"),
+                    );
+                    if ui.button("浏览…").clicked() {
+                        if let Some(path) = open_file_dialog() {
+                            self.apply_path(path);
+                        }
+                    }
+                });
+
+                ui.horizontal(|ui| {
+                    label_cell(ui, label_width, row_height, "程序名称");
+                    ui.add_sized(
+                        [ui.available_width(), row_height],
+                        egui::TextEdit::singleline(&mut self.program_name)
+                            .hint_text("默认取文件名"),
+                    );
+                });
+
+                ui.horizontal(|ui| {
+                    label_cell(ui, label_width, row_height, "启动参数");
+                    ui.add_sized(
+                        [ui.available_width(), row_height],
+                        egui::TextEdit::singleline(&mut self.arguments).hint_text("可选"),
+                    );
+                });
+
+                ui.horizontal(|ui| {
+                    label_cell(ui, label_width, row_height, "起始位置");
+                    ui.add_sized(
+                        [ui.available_width(), row_height],
+                        egui::TextEdit::singleline(&mut self.workdir).hint_text("可选"),
+                    );
+                });
+
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(label_width + 6.0);
+                    if ui
+                        .add(
+                            egui::Button::new("添加到 UAC 白名单")
+                                .min_size(egui::vec2(160.0, 26.0)),
+                        )
+                        .clicked()
+                    {
+                        self.add_to_whitelist();
+                    }
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let label = if self.dark { "浅色模式" } else { "深色模式" };
+                        if ui.button(label).clicked() {
+                            self.dark = !self.dark;
+                            ui.ctx().set_theme(if self.dark {
+                                egui::ThemePreference::Dark
+                            } else {
+                                egui::ThemePreference::Light
+                            });
+                        }
+                    });
+                });
+
+                ui.add_space(12.0);
+
+                ui.horizontal(|ui| {
+                    ui.label("已创建的白名单任务");
+                    if ui.button("刷新").clicked() {
+                        self.refresh_tasks();
+                    }
+                });
+
+                if let Some(err) = &self.tasks_error {
+                    ui.label(format!("读取任务失败：{err}"));
+                }
+
+                let list_height = ui.available_height().max(160.0);
+                let mut to_delete = None;
+
+                egui::Frame::NONE
+                    .fill(ui.visuals().faint_bg_color)
+                    .corner_radius(egui::CornerRadius::same(8))
+                    .inner_margin(egui::Margin::same(10))
+                    .show(ui, |ui| {
+                        ui.set_min_size(egui::vec2(
+                            ui.available_width(),
+                            (list_height - 20.0).max(120.0),
+                        ));
+
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                if self.tasks.is_empty() {
+                                    ui.add_space(((list_height - 80.0).max(0.0)) / 2.0);
+                                    ui.vertical_centered(|ui| {
+                                        ui.weak("还没有由本工具创建的 noUAC. 任务");
+                                    });
+                                }
+
+                                for task in &self.tasks {
+                                    egui::Frame::group(ui.style())
+                                        .inner_margin(egui::Margin::same(8))
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+
+                                            ui.horizontal(|ui| {
+                                                ui.label(
+                                                    egui::RichText::new(&task.name).strong(),
+                                                );
+                                                ui.with_layout(
+                                                    egui::Layout::right_to_left(
+                                                        egui::Align::Center,
+                                                    ),
+                                                    |ui| {
+                                                        if ui.button("删除").clicked() {
+                                                            to_delete =
+                                                                Some(task.name.clone());
+                                                        }
+                                                    },
+                                                );
+                                            });
+
+                                            ui.add_space(2.0);
+                                            ui.label(
+                                                egui::RichText::new(&task.path).small().weak(),
+                                            );
+
+                                            if !task.arguments.is_empty() {
+                                                ui.add_space(2.0);
+                                                ui.label(
+                                                    egui::RichText::new(format!(
+                                                        "参数：{}",
+                                                        task.arguments
+                                                    ))
+                                                    .small()
+                                                    .weak(),
+                                                );
+                                            }
+
+                                            ui.add_space(2.0);
+                                            ui.horizontal(|ui| {
+                                                ui.weak(task.state_text());
+                                                if !task.target_exists() {
+                                                    ui.weak("· 目标不存在");
+                                                }
+                                                if task.last_result != 0 {
+                                                    ui.weak(format!(
+                                                        "· 上次结果 {}",
+                                                        task.last_result
+                                                    ));
+                                                }
+                                            });
+                                        });
+                                    ui.add_space(4.0);
+                                }
+                            });
+                    });
+
+                if let Some(name) = to_delete {
+                    match task_service::delete_task(&name) {
+                        Ok(()) => {
+                            self.toast(format!("已删除 {name}"));
+                            self.refresh_tasks();
+                        }
+                        Err(err) => {
+                            self.toast(err);
+                        }
+                    }
+                }
+            });
+
+        // 窗口内操作提示气泡：固定宽度、3 秒后自动消失
+        if self
+            .toast
+            .as_ref()
+            .is_some_and(|toast| toast.created.elapsed().as_secs_f32() >= TOAST_SECONDS)
+        {
+            self.toast = None;
+        }
+        if let Some(toast) = &self.toast {
+            egui::Area::new(egui::Id::new("toast"))
+                .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -16.0))
+                .interactable(false)
+                .show(ui.ctx(), |ui| {
+                    egui::Frame::popup(ui.style())
+                        .inner_margin(egui::Margin::symmetric(16, 9))
+                        .show(ui, |ui| {
+                            ui.set_min_width(300.0);
+                            ui.set_max_width(520.0);
+                            ui.label(&toast.text);
+                        });
+                });
+            ui.ctx()
+                .request_repaint_after(Duration::from_millis(200));
+        }
+    }
+}
+
+/// 固定宽度、左对齐、垂直居中的标签单元格，保证表单左边缘统一。
+fn label_cell(ui: &mut egui::Ui, width: f32, height: f32, text: &str) {
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, height),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.label(text);
+        },
+    );
+}
+
+fn desktop_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os("USERPROFILE").map(|home| std::path::PathBuf::from(home).join("Desktop"))
+}
+
+fn open_file_dialog() -> Option<String> {
+    unsafe {
+        let mut file = vec![0u16; 1024];
+        let filter: Vec<u16> =
+            "程序文件 (*.exe;*.bat;*.lnk)\0*.exe;*.bat;*.lnk\0所有文件 (*.*)\0*.*\0\0"
+                .encode_utf16()
+                .collect();
+        let title: Vec<u16> = "选择要加入白名单的程序\0".encode_utf16().collect();
+
+        let owner: HWND = std::ptr::null_mut();
+        let mut ofn: OPENFILENAMEW = std::mem::zeroed();
+        ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+        ofn.hwndOwner = owner;
+        ofn.lpstrFilter = filter.as_ptr();
+        ofn.lpstrFile = file.as_mut_ptr();
+        ofn.nMaxFile = file.len() as u32;
+        ofn.lpstrTitle = title.as_ptr();
+        ofn.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+
+        if GetOpenFileNameW(&mut ofn) == 0 {
+            return None;
+        }
+
+        let end = file.iter().position(|&c| c == 0).unwrap_or(file.len());
+        Some(String::from_utf16_lossy(&file[..end]))
+    }
+}
