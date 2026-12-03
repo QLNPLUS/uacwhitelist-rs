@@ -123,6 +123,7 @@ fn apply_theme(ctx: &egui::Context) {
         ctx.style_mut_of(theme, |style| {
             style.visuals = visuals;
             style.visuals.window_corner_radius = egui::CornerRadius::same(10);
+            style.visuals.popup_shadow = egui::Shadow::NONE;
             style.visuals.selection.bg_fill = egui::Color32::from_rgb(0x00, 0x78, 0xD4);
             style.visuals.widgets.noninteractive.corner_radius = egui::CornerRadius::same(6);
             style.visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(6);
