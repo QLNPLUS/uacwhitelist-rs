@@ -120,11 +120,28 @@ fn apply_theme(ctx: &egui::Context) {
         (egui::Theme::Dark, egui::Visuals::dark()),
         (egui::Theme::Light, egui::Visuals::light()),
     ] {
+        // 高亮（选中文字背景）和输入框聚焦边框统一用灰白系，避免 accent 蓝。
+        let (selection_fill, active_stroke, hovered_stroke) = match theme {
+            egui::Theme::Dark => (
+                egui::Color32::from_rgb(0x4a, 0x50, 0x56),
+                egui::Color32::from_rgb(0x9a, 0xa0, 0xa6),
+                egui::Color32::from_rgb(0x7a, 0x80, 0x86),
+            ),
+            egui::Theme::Light => (
+                egui::Color32::from_rgb(0xc8, 0xcc, 0xd0),
+                egui::Color32::from_rgb(0x70, 0x76, 0x7c),
+                egui::Color32::from_rgb(0x90, 0x96, 0x9c),
+            ),
+        };
+
         ctx.style_mut_of(theme, |style| {
             style.visuals = visuals;
             style.visuals.window_corner_radius = egui::CornerRadius::same(10);
             style.visuals.popup_shadow = egui::Shadow::NONE;
-            style.visuals.selection.bg_fill = egui::Color32::from_rgb(0x00, 0x78, 0xD4);
+            style.visuals.selection.bg_fill = selection_fill;
+            style.visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0, active_stroke);
+            style.visuals.widgets.hovered.bg_stroke =
+                egui::Stroke::new(1.0, hovered_stroke);
             style.visuals.widgets.noninteractive.corner_radius = egui::CornerRadius::same(6);
             style.visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(6);
             style.visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(6);
